@@ -2,6 +2,18 @@
 
 Work through a regular Julia script one cell at a time. Run a parent cell and its children together, inspect each result directly below its code, and send figures to Julia Plots. Click **Julia Research Mode** in the status bar to switch back to **Julia Editor Mode** in the same file.
 
+Felds-Wang developed Julia Script Cells in collaboration with OpenAI's GPT.
+
+## See it in action
+
+Open the [fixed-term annuity example](examples/income_annuity.jl) and click **Run** on *Fixed-term annuity*. The first child calculates the present value of ten year-end payments of 1,000 at 3%. The second child raises the discount rate to 5% and shows how much the value falls. Each result and its execution time appear beneath the code that produced them.
+
+![VS Code showing the parent cell and two child cells. The base present value is 8530.2, and the change at the higher rate is -808.47.](docs/images/nested-cell-results.png)
+
+To draw the curve, install PlotlyBase once in your active Julia environment (`using Pkg; Pkg.add("PlotlyBase")`), then run *Rate sensitivity*. The curve opens in **Julia Plots** beside the script. The first three cells use only Base Julia.
+
+![The Julia script on the left and the Julia Plots pane on the right, showing present value falling as the discount rate rises from 1% to 8%.](docs/images/rate-sensitivity-plot.png)
+
 ## Download and install
 
 | Platform | Download | Installation |
