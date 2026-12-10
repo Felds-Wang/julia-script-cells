@@ -1,0 +1,219 @@
+{
+	"name": "julia-script-cells",
+	"displayName": "Julia Script Cells",
+	"description": "Mark, fold, and run cells and child cells in Julia scripts.",
+	"version": "1.4.2",
+	"publisher": "local",
+	"private": true,
+	"files": [
+		"extension.js",
+		"cellExecution.js",
+		"cellOutputs.js",
+		"cellCapture.js",
+		"cellCapture.jl"
+	],
+	"engines": {
+		"vscode": "^1.100.0"
+	},
+	"main": "./extension.js",
+	"activationEvents": [
+		"onLanguage:julia",
+		"onStartupFinished"
+	],
+	"contributes": {
+		"colors": [
+			{
+				"id": "juliaScriptCells.headingForeground",
+				"description": "Text color for Julia script cell numbers and headings.",
+				"defaults": {
+					"dark": "#A9DAFF",
+					"light": "#174E80",
+					"highContrast": "#BCE9FF",
+					"highContrastLight": "#00345D"
+				}
+			}
+		],
+		"commands": [
+			{
+				"command": "juliaScriptCells.insertBelow",
+				"title": "Julia: Add Cell Below"
+			},
+			{
+				"command": "juliaScriptCells.delete",
+				"title": "Julia: Delete Current Cell"
+			},
+			{
+				"command": "juliaScriptCells.newNotebook",
+				"title": "Julia: New Research Notebook"
+			},
+			{
+				"command": "juliaScriptCells.showPlotPane",
+				"title": "Julia: Open Plot Pane",
+				"icon": "$(graph)"
+			},
+			{
+				"command": "juliaScriptCells.run",
+				"title": "Julia: Run Current Cell"
+			},
+			{
+				"command": "juliaScriptCells.runAll",
+				"title": "Julia: Run All Cells",
+				"icon": "$(run-all)"
+			},
+			{
+				"command": "juliaScriptCells.runAbove",
+				"title": "Julia: Run Cells Above"
+			},
+			{
+				"command": "juliaScriptCells.runBelow",
+				"title": "Julia: Run from Current Cell"
+			},
+			{
+				"command": "juliaScriptCells.runAndMove",
+				"title": "Julia: Run Current Cell and Move to Next"
+			},
+			{
+				"command": "juliaScriptCells.insertChild",
+				"title": "Julia: Add Child Cell"
+			},
+			{
+				"command": "juliaScriptCells.fold",
+				"title": "Julia: Fold Current Cell"
+			},
+			{
+				"command": "juliaScriptCells.unfold",
+				"title": "Julia: Unfold Current Cell"
+			},
+			{
+				"command": "juliaScriptCells.toggleMode",
+				"title": "Julia: Toggle Research Mode"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "juliaScriptCells.insertBelow",
+					"when": "juliaScriptCells.canInsert && !editorReadonly"
+				},
+				{
+					"command": "juliaScriptCells.delete",
+					"when": "juliaScriptCells.canDelete && !editorReadonly"
+				},
+				{
+					"command": "juliaScriptCells.showPlotPane",
+					"when": "juliaScriptCells.canInsert"
+				},
+				{
+					"command": "juliaScriptCells.run",
+					"when": "juliaScriptCells.canInsert"
+				},
+				{
+					"command": "juliaScriptCells.runAll",
+					"when": "juliaScriptCells.hasCells"
+				},
+				{
+					"command": "juliaScriptCells.runAbove",
+					"when": "juliaScriptCells.canInsert"
+				},
+				{
+					"command": "juliaScriptCells.runBelow",
+					"when": "juliaScriptCells.canInsert"
+				},
+				{
+					"command": "juliaScriptCells.runAndMove",
+					"when": "juliaScriptCells.canInsert"
+				},
+				{
+					"command": "juliaScriptCells.insertChild",
+					"when": "juliaScriptCells.canInsertChild && !editorReadonly"
+				},
+				{
+					"command": "juliaScriptCells.fold",
+					"when": "juliaScriptCells.canFold"
+				},
+				{
+					"command": "juliaScriptCells.unfold",
+					"when": "juliaScriptCells.canFold"
+				}
+			],
+			"editor/context": [
+				{
+					"command": "juliaScriptCells.insertBelow",
+					"when": "juliaScriptCells.canInsert && !editorReadonly",
+					"group": "juliaCells@1"
+				},
+				{
+					"command": "juliaScriptCells.insertChild",
+					"when": "juliaScriptCells.canInsertChild && !editorReadonly",
+					"group": "juliaCells@2"
+				},
+				{
+					"command": "juliaScriptCells.delete",
+					"when": "juliaScriptCells.canDelete && !editorReadonly",
+					"group": "juliaCells@3"
+				},
+				{
+					"command": "juliaScriptCells.runBelow",
+					"when": "juliaScriptCells.canInsert",
+					"group": "juliaCells@4"
+				},
+				{
+					"command": "juliaScriptCells.fold",
+					"when": "juliaScriptCells.canFold",
+					"group": "juliaCells@5"
+				},
+				{
+					"command": "juliaScriptCells.unfold",
+					"when": "juliaScriptCells.canFold",
+					"group": "juliaCells@6"
+				}
+			],
+			"editor/title": [
+				{
+					"command": "juliaScriptCells.showPlotPane",
+					"when": "juliaScriptCells.canInsert && resourceScheme == file && resourceExtname =~ /[.]jl$/i",
+					"group": "navigation"
+				}
+			],
+			"editor/title/run": [
+				{
+					"command": "juliaScriptCells.runAll",
+					"when": "juliaScriptCells.hasCells && resourceScheme == file && resourceLangId == julia && resourceExtname =~ /[.]jl$/i",
+					"group": "Julia@0"
+				}
+			]
+		},
+		"keybindings": [
+			{
+				"command": "juliaScriptCells.run",
+				"key": "Alt+Enter",
+				"when": "editorTextFocus && activeEditor != workbench.editor.notebook && editorLangId == julia && juliaScriptCells.usePlanner"
+			},
+			{
+				"command": "juliaScriptCells.runAndMove",
+				"key": "Alt+Shift+Enter",
+				"when": "editorTextFocus && activeEditor != workbench.editor.notebook && editorLangId == julia && juliaScriptCells.usePlanner"
+			}
+		],
+		"configuration": {
+			"title": "Julia Script Cells",
+			"properties": {
+				"juliaScriptCells.researchMode": {
+					"type": "boolean",
+					"default": true,
+					"scope": "application",
+					"description": "Show Julia script cells, run controls, and inline results in VS Code."
+				}
+			}
+		}
+	},
+	"enabledApiProposals": [
+		"editorInsets"
+	],
+	"dependencies": {
+		"@plutojl/lezer-julia": "1.2.0"
+	},
+	"scripts": {
+		"test": "node verify.cjs && node probe.cjs"
+	}
+}

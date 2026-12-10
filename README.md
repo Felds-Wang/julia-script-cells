@@ -1,0 +1,60 @@
+# Julia Script Cells for VS Code
+
+Work through a regular Julia script one cell at a time. Run a parent cell and its children together, inspect each result directly below its code, and send figures to Julia Plots. Click **Julia Research Mode** in the status bar to switch back to **Julia Editor Mode** in the same file.
+
+## Download and install
+
+| Platform | Download | Installation |
+| --- | --- | --- |
+| Windows | [Windows installer ZIP](dist/Julia-Script-Cells-Windows-1.4.2.zip?raw=true) | Extract the entire ZIP and double-click **Install-Julia.cmd**. Use a desktop VS Code installation with Node.js available. The installer can install Julia through WinGet. |
+| macOS and Linux | [VS Code extension, version 1.4.2](dist/julia-script-cells-1.4.2.vsix?raw=true) | Install Julia and desktop VS Code, then run the commands below from your download folder. |
+
+```sh
+code --install-extension julialang.language-julia
+code --install-extension ./julia-script-cells-1.4.2.vsix --force
+```
+
+For multiline results below each cell, open **Preferences: Configure Runtime Arguments** in the Command Palette. Add `local.julia-script-cells` to the `enable-proposed-api` array in `argv.json`. If there is no such entry, add `"enable-proposed-api": ["local.julia-script-cells"]` to the root object. Fully quit and reopen VS Code. The Windows installer handles this setting and backs up the configuration files it changes. [Windows installation details](installer/README.md)
+
+## Try it in a Julia file
+
+Save the following as `savings.jl`. Click **Run** on *Annual balance*. The parent displays the principal, and the child displays the balance after one year. Change the rate and click the child's **Run** to recalculate only that value in the shared Julia REPL.
+
+```julia
+# %% Annual balance
+principal = 1000
+
+# %%> Interest scenario
+rate = 0.05
+principal * (1 + rate)
+```
+
+| Action | On a parent | On a child |
+| --- | --- | --- |
+| Run | Run the parent's own code, then its children | Run this child |
+| Run Above | Run preceding parents and their children | Run earlier siblings |
+| Run Below | Run this parent and subsequent parents, including their children | Run this child and its later siblings |
+| Run All Cells | Run the entire file from the beginning | Same |
+
+Use **Add** for a sibling and **Add Child** for a child. **Delete** on a parent removes its children too. In either mode, the heading lines in the file define the boundaries. Deleting a heading merges the remaining code on either side.
+
+## Inspect results
+
+- Each cell shows its returned value, printed output or error, and elapsed execution time. The first run can include Julia compilation. Run All stops at the first error.
+- Fold a child to hide its source and result together. Fold a parent to collapse its whole group. Scroll over a result to move the editor, or hold **Alt** (**Option** on macOS) to scroll within a long result.
+- Figures from a compatible Julia plotting backend appear in **Julia Plots**. Use **Julia: Open Plot Pane** to bring it back into view.
+- Results live in the editor session. Editing a cell clears affected results, while REPL variables retain their values. Use a fresh REPL and **Run All Cells** to check a script from a clean state.
+- If the inset API is unavailable, or word wrapping leaves no suitable space for an inset, the extension uses a compact preview with the output available on hover.
+
+## Build from source
+
+With Node.js, npm and Python 3 installed:
+
+```sh
+cd extension
+npm ci --ignore-scripts
+npm test
+python3 build_vsix.py
+```
+
+The VSIX is written to `dist/`. You can download, install, and use Julia Script Cells. The packaged parser dependencies and the Windows installer's JSONC parser include their upstream license notices.

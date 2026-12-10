@@ -1,0 +1,4 @@
+* text=auto
+*.cmd text eol=crlf
+*.vsix binary
+*.zip binary
