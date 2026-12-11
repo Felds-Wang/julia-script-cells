@@ -1,4 +1,4 @@
-# Julia Script Cells for VS Code
+# Julia Script Cells for VS Code and Positron
 
 Work through a regular Julia script one cell at a time. Run a parent cell and its children together, inspect each result directly below its code, and send figures to Julia Plots. Click **Julia Research Mode** in the status bar to switch back to **Julia Editor Mode** in the same file.
 
@@ -6,15 +6,19 @@ Felds-Wang developed Julia Script Cells in collaboration with OpenAI's GPT.
 
 ## See it in action
 
+These screenshots show Julia Script Cells 1.4.2 running in Positron 2026.10.2 on macOS with Julia 1.13.4.
+
 Open the [fixed-term annuity example](examples/income_annuity.jl) and click **Run** on *Fixed-term annuity*. The first child calculates the present value of ten year-end payments of 1,000 at 3%. The second child raises the discount rate to 5% and shows how much the value falls. Each result and its execution time appear beneath the code that produced them.
 
-![VS Code showing the parent cell and two child cells. The base present value is 8530.2, and the change at the higher rate is -808.47.](docs/images/nested-cell-results.png)
+![Positron showing a parent and two child cells with their execution times. The base present value is 8530.2 and the change at the higher rate is -808.47.](docs/images/nested-cell-results.png)
 
 To draw the curve, install PlotlyBase once in your active Julia environment (`using Pkg; Pkg.add("PlotlyBase")`), then run *Rate sensitivity*. The curve opens in **Julia Plots** beside the script. The first three cells use only Base Julia.
 
-![The Julia script on the left and the Julia Plots pane on the right, showing present value falling as the discount rate rises from 1% to 8%.](docs/images/rate-sensitivity-plot.png)
+![Positron with the Julia script on the left and Julia Plots on the right. Present value falls as the discount rate rises from 1% to 8%.](docs/images/rate-sensitivity-plot.png)
 
 ## Download and install
+
+### VS Code
 
 | Platform | Download | Installation |
 | --- | --- | --- |
@@ -27,6 +31,20 @@ code --install-extension ./julia-script-cells-1.4.2.vsix --force
 ```
 
 For multiline results below each cell, open **Preferences: Configure Runtime Arguments** in the Command Palette. Add `local.julia-script-cells` to the `enable-proposed-api` array in `argv.json`. If there is no such entry, add `"enable-proposed-api": ["local.julia-script-cells"]` to the root object. Fully quit and reopen VS Code. The Windows installer handles this setting and backs up the configuration files it changes. [Windows installation details](installer/README.md)
+
+### Positron on macOS
+
+Install Julia and Positron, then download the [same VSIX](dist/julia-script-cells-1.4.2.vsix?raw=true). From the folder containing the download, run these commands in Terminal. The path points to Positron's own command-line tool.
+
+```sh
+positron_cli="/Applications/Positron.app/Contents/Resources/app/bin/code"
+"$positron_cli" --install-extension julialang.language-julia
+"$positron_cli" --install-extension ./julia-script-cells-1.4.2.vsix
+```
+
+For multiline output, add `"enable-proposed-api": ["local.julia-script-cells"]` to the root object in `~/.positron/argv.json`. If the array already exists, append the extension ID. Quit and reopen Positron.
+
+Open a `.jl` file and click **Run** above a cell. The Julia extension starts a REPL in the Terminal and sends figures to the **Julia Plots** editor tab. If you see duplicate controls, turn off Julia's built-in cell CodeLens actions for Run, Above, Below and Debug in Settings.
 
 ## Try it in a Julia file
 
