@@ -1,4 +1,4 @@
-# Install Julia Script Cells on Windows
+# Install or update Julia Script Cells 1.4.3 for VS Code on Windows
 
 1. Install desktop VS Code and Node.js LTS. Open a fresh terminal and check that `code --version` and `node --version` both work. [VS Code download](https://code.visualstudio.com/Download) · [Node.js download](https://nodejs.org/en/download)
 2. Extract the Windows installer ZIP. Open the extracted folder and double-click **Install-Julia.cmd**.
@@ -33,3 +33,14 @@ principal * 1.05
 ```
 
 Click **Run All Cells** at the top of the editor. The cells display `100` and `105.0`, each with its own elapsed time. If the status bar is hidden, you can switch modes with **Julia: Toggle Research Mode** in the Command Palette.
+
+To check the output controls, add this cell and run it.
+
+```julia
+# %% Annual balances
+for year in 1:15
+    println("Year $year  ", round(principal * 1.05^year; digits = 2))
+end
+```
+
+Click **Expand** to see all 15 balances, then **Collapse** to restore the seven-line preview. Drag the scrollbar or hold **Alt** while scrolling to read the remaining rows in the preview.

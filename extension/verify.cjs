@@ -612,8 +612,27 @@ async function check() {
     assert.match(stdout.webview.html, /re-run\n&amp; &lt;tag&gt;<\/pre>/);
     assert.equal(stdout.height, 3);
     assert.match(stdout.webview.html, />Elapsed 3\.20 μs<\/div>/);
+    assert.doesNotMatch(stdout.webview.html, /<button/);
     assert.match(insets(flat).find(({ line }) => line === 3).webview.html, />13<\/pre>/);
     executed();
+
+    const temperatures = Array.from({ length: 11 }, (_, i) => `${i * 10} °C = ${i * 18 + 32}.0 °F`).join('\n');
+    state.onRun = () => ({ stdout: temperatures, elapsedNs: 1000 });
+    await invoke(actions(flat, 0)[0]);
+    const full = insets(flat)[0];
+    assert.equal(full.height, 12, 'eleven temperatures plus timing should fit without scrolling');
+    assert.match(full.webview.html, /aria-expanded="true"/);
+    full.webview.receive({ type: 'toggle-output' });
+    const compact = insets(flat)[0];
+    assert.equal(compact.height, 8);
+    assert.match(compact.webview.html, /aria-expanded="false"/);
+    assert.match(compact.webview.html, /100 °C = 212.0 °F/);
+    assert.equal(insets(flatSplit)[0].height, 12, 'each split has its own output height');
+    flat.viewport = [new Range(2, 0, 3, 5)];
+    compact.webview.receive({ type: 'toggle-output' });
+    assert.equal(insets(flat)[0].height, 12, 'the output header still works just above the first visible source line');
+    flat.viewport = undefined;
+    assert.deepEqual(executed(), [['results.jl', 1]], 'resizing output never reruns Julia');
 
     await window.showTextDocument(nested.document, 4);
     nested.selection = cursor(2);

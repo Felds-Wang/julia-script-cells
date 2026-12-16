@@ -1,5 +1,16 @@
 const { randomBytes } = require('node:crypto');
 
+const previewLines = 7;
+const autoExpandLines = 12;
+const expandedLines = 24;
+
+function outputLayout(editor, output) {
+    const expanded = output.expanded.get(editor) ?? (output.textRows <= autoExpandLines);
+    const lines = Math.min(output.textRows, expanded ? expandedLines : previewLines);
+    const header = Boolean(output.duration) || output.textRows > previewLines;
+    return { expanded, rows: lines + Number(header) };
+}
+
 function formatDuration(elapsedNs) {
     if (!Number.isFinite(elapsedNs) || elapsedNs < 0) return undefined;
     if (elapsedNs < 1e3) return `Elapsed ${Math.round(elapsedNs)} ns`;
@@ -21,9 +32,12 @@ function outputText(result) {
     return (text || duration) && { text, duration, error };
 }
 
-function forwardEditorWheel() {
+function setupOutput() {
     const vscode = acquireVsCodeApi();
-    const lineHeight = parseFloat(getComputedStyle(document.querySelector('main')).lineHeight);
+    document.querySelector('button')?.addEventListener('click', () => {
+        vscode.postMessage({ type: 'toggle-output' });
+    });
+    const main = document.querySelector('main');
     let remaining = 0;
     addEventListener('wheel', event => {
         // Alt/Option keeps vertical scrolling inside long output. Horizontal gestures stay native.
@@ -34,6 +48,8 @@ function forwardEditorWheel() {
             vscode.postMessage({ type: 'scroll-editor', lines: Math.sign(event.deltaY), by: 'page' });
             return;
         }
+        // The webview may start at zero height until the editor positions it.
+        const lineHeight = parseFloat(getComputedStyle(main).lineHeight) || 16;
         remaining += event.deltaMode === WheelEvent.DOM_DELTA_LINE ? event.deltaY : event.deltaY / lineHeight;
         const lines = Math.trunc(remaining);
         remaining -= lines;
@@ -41,11 +57,18 @@ function forwardEditorWheel() {
     }, { passive: false });
 }
 
-function insetContent(output) {
+function insetContent(output, layout) {
     const text = output.text.replace(/[&<>]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[character]));
     const nonce = randomBytes(16).toString('base64');
     const color = output.error ? 'errorForeground' : 'focusBorder';
     const timing = output.duration ? `<div class="duration">${output.duration}</div>` : '';
+    let toggle = '';
+    if (output.textRows > previewLines) {
+        const action = layout.expanded ? 'Collapse' : 'Expand';
+        toggle = `<button type="button" aria-expanded="${layout.expanded}" aria-controls="result">${action} · ${output.textRows} lines</button>`;
+    }
+    const header = timing || toggle ? `<header>${timing}${toggle}</header>` : '';
+    const result = text ? `<pre id="result" tabindex="0">${text}</pre>` : '';
     return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
 <style>
@@ -54,10 +77,24 @@ main{box-sizing:border-box;height:100%;display:flex;flex-direction:column;margin
 font:var(--vscode-editor-font-size, 13px)/1.25 var(--vscode-editor-font-family, monospace);
 color:var(--vscode-${output.error ? 'errorForeground' : 'editor-foreground'});
 background:var(--vscode-editorWidget-background);border-left:2px solid var(--vscode-${color})}
-.duration{flex:none;padding:0 0.6em;color:var(--vscode-descriptionForeground);font-variant-numeric:tabular-nums}
+header{display:flex;align-items:center;gap:0.8em;flex:none;padding:0 0.6em;white-space:nowrap}
+.duration{overflow:hidden;text-overflow:ellipsis;color:var(--vscode-descriptionForeground);font-variant-numeric:tabular-nums}
+button{border:0;border-radius:4px;padding:0 0.4em;background:transparent;color:var(--vscode-textLink-foreground);
+font:inherit;font-family:var(--vscode-font-family);cursor:pointer}
+button:hover{background:var(--vscode-toolbar-hoverBackground)}
+button:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:-1px}
 pre{flex:auto;min-height:0;margin:0;padding:0 0.6em;overflow:auto;font:inherit}
-</style></head><body><main aria-label="Julia cell output">${timing}${text ? `<pre tabindex="0">${text}</pre>` : ''}</main>
-<script nonce="${nonce}">(${forwardEditorWheel.toString()})()</script></body></html>`;
+main:has(button){line-height:calc(100vh / ${layout.rows})}
+/* Use a non-overlay scrollbar even when macOS hides the system scrollbar. */
+header:has(button) + pre{scrollbar-color:auto}
+pre::-webkit-scrollbar{width:13px;height:10px}
+pre::-webkit-scrollbar-track{background:var(--vscode-editor-background)}
+pre::-webkit-scrollbar-thumb{background:var(--vscode-scrollbarSlider-background);border:2px solid transparent;
+background-clip:padding-box;border-radius:8px;min-height:24px}
+pre::-webkit-scrollbar-thumb:hover{background-color:var(--vscode-scrollbarSlider-hoverBackground)}
+pre::-webkit-scrollbar-thumb:active{background-color:var(--vscode-scrollbarSlider-activeBackground)}
+</style></head><body><main aria-label="Julia cell output">${header}${result}</main>
+<script nonce="${nonce}">(${setupOutput.toString()})()</script></body></html>`;
 }
 
 function insetLine(document, output, wordWrap, wordWrapColumn) {
@@ -96,7 +133,7 @@ function createCellOutputs(vscode, context, fingerprintOf, isVisible) {
         const ranges = editor.visibleRanges;
         const top = ranges[0]?.start.line;
         // Monaco reports source lines only. An inset can still be on-screen just above the first reported line.
-        if (mountedAnchor < top && mountedAnchor + output.rows >= top) return true;
+        if (mountedAnchor < top && mountedAnchor + outputLayout(editor, output).rows >= top) return true;
         return ranges.some(range => range.start.line <= output.anchor && output.anchor <= range.end.line);
     }
 
@@ -126,7 +163,7 @@ function createCellOutputs(vscode, context, fingerprintOf, isVisible) {
         }
     }
 
-    function render(editor, rebuild = false) {
+    function render(editor, rebuild = false, resizingCell) {
         const current = isVisible() ? snapshots.get(editor.document)?.current.outputs : undefined;
         const insets = views.get(editor) ?? new Map();
         const placement = current?.size && useInsets ? insetPlacement(editor) : undefined;
@@ -142,20 +179,31 @@ function createCellOutputs(vscode, context, fingerprintOf, isVisible) {
             const anchor = useInsets ? placement?.(output) : undefined;
             if (anchor !== undefined) {
                 // Insets created before their source enters the viewport can remain blank in VS Code.
-                if (!isInViewport(editor, output)) continue;
+                // A clicked header can be visible while its source line is just above the viewport.
+                if (cell !== resizingCell && !isInViewport(editor, output)) continue;
                 try {
-                    const inset = window.createWebviewTextEditorInset(editor, anchor, output.rows, {
+                    const layout = outputLayout(editor, output);
+                    const inset = window.createWebviewTextEditorInset(editor, anchor, layout.rows, {
                         enableScripts: true, enableForms: false, localResourceRoots: []
                     });
                     insets.set(cell, { inset, output, line: anchor });
                     const listener = inset.webview.onDidReceiveMessage(message => {
-                        if (insets.get(cell)?.inset === inset) scrollEditor(editor, message);
+                        if (insets.get(cell)?.inset !== inset) return;
+                        if (message?.type === 'toggle-output' && output.textRows > previewLines) {
+                            // Inset height is fixed at creation. Replace only this editor's result.
+                            output.expanded.set(editor, !layout.expanded);
+                            insets.delete(cell);
+                            inset.dispose();
+                            render(editor, false, cell);
+                            return;
+                        }
+                        scrollEditor(editor, message);
                     });
                     inset.onDidDispose(() => {
                         listener.dispose();
                         if (insets.get(cell)?.inset === inset) insets.delete(cell);
                     });
-                    inset.webview.html = insetContent(output);
+                    inset.webview.html = insetContent(output, layout);
                     continue;
                 } catch {
                     // VS Code ships this API but does not expose it to every extension by default.
@@ -283,8 +331,8 @@ function createCellOutputs(vscode, context, fingerprintOf, isVisible) {
                 while (anchor > cell.start && document.lineAt(anchor).isEmptyOrWhitespace) anchor--;
                 const { parentStart, explicit } = cellsByStart.get(cell.cellStart);
                 const textRows = output.text ? output.text.split('\n').length : 0;
-                const rows = Math.min(8, textRows + Number(Boolean(output.duration)));
-                fresh.set(cell.cellStart, { ...output, rows, anchor, child: cell.child, end: cell.end, parentStart, explicit });
+                fresh.set(cell.cellStart, { ...output, textRows, expanded: new WeakMap(),
+                    anchor, child: cell.child, end: cell.end, parentStart, explicit });
                 if (useInsets && window.visibleTextEditors.some(editor => editor.document === document)) {
                     // Mount results while other cells run, allowing any new Julia views to finish opening first.
                     publication ??= new Promise(resolve => setTimeout(resolve, 160)).then(publish);

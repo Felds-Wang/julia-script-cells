@@ -2,7 +2,7 @@
 	"name": "julia-script-cells",
 	"displayName": "Julia Script Cells",
 	"description": "Mark, fold, and run cells and child cells in Julia scripts.",
-	"version": "1.4.2",
+	"version": "1.4.3",
 	"publisher": "local",
 	"private": true,
 	"files": [

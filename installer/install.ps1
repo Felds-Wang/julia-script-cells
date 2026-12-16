@@ -36,8 +36,9 @@ if (!$code -or !$node) {
     throw 'Install VS Code and Node.js, then open a new PowerShell with code.cmd and node.exe in PATH.'
 }
 
-$vsix = Join-Path $PSScriptRoot 'julia-script-cells-1.4.2.vsix'
-$expectedHash = '24f03940f5919f27a8bedaf7fd5a66f1bda40e2790dc0b9e05f8bc2c6002f2a9'
+$version = '1.4.3'
+$vsix = Join-Path $PSScriptRoot "julia-script-cells-$version.vsix"
+$expectedHash = 'be0946f148af35b2065309c46b7ab75a7d9a2d600d1f77008ee900385f1e9c74'
 if ((Get-FileHash -LiteralPath $vsix -Algorithm SHA256).Hash -ne $expectedHash) {
     throw 'VSIX checksum mismatch.'
 }
@@ -74,9 +75,9 @@ if (-not ($installed -match '^julialang\.language-julia@')) {
     Invoke-Checked $code @('--install-extension', 'julialang.language-julia')
 }
 $local = $installed -match '^local\.julia-script-cells@'
-if ($local -and ([version]($local[0] -split '@')[-1] -gt [version]'1.4.2')) {
+if ($local -and ([version]($local[0] -split '@')[-1] -gt [version]$version)) {
     Write-Output "Keeping installed $($local[0])."
-} elseif ($installed -notcontains 'local.julia-script-cells@1.4.2') {
+} elseif ($installed -notcontains "local.julia-script-cells@$version") {
     Invoke-Checked $code @('--install-extension', $vsix, '--force')
 }
 

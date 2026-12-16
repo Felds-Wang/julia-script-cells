@@ -12,9 +12,15 @@ round(base; digits = 2)
 stress = present_value(0.05)
 round(stress - base; digits = 2)
 
+# %%> Compare discount rates
+using Printf
+rates = 0.01:0.005:0.08
+for rate in rates
+    @printf("%4.1f%%    %8.2f\n", 100 * rate, present_value(rate))
+end
+
 # %% Rate sensitivity
 using PlotlyBase
-rates = 0.01:0.005:0.08
 curve = scatter(x = 100 .* rates, y = present_value.(rates), mode = "lines+markers")
 Plot(curve, Layout(title = "Value of 10 annual payments",
                    xaxis_title = "Discount rate (%)",
