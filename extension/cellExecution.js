@@ -42,14 +42,18 @@ function planCellExecution(cells, line, mode) {
 
 let pendingExecution = Promise.resolve();
 
-function executeCellPlan(vscode, document, julia, plan, isCurrent, output) {
-    // Keep a multi-cell action together while yielding between evaluations to detect Julia errors.
-    const execution = pendingExecution.then(() => evaluate(vscode, document, julia, plan, isCurrent, output));
+// Console submissions and whole cell groups share one Julia REPL.
+function queueExecution(task) {
+    const execution = pendingExecution.then(task);
     pendingExecution = execution.catch(() => {});
     return execution;
 }
 
-async function evaluate(vscode, document, julia, plan, isCurrent, output) {
+function executeCellPlan(vscode, document, julia, plan, isCurrent, output, progress, plots) {
+    return queueExecution(() => evaluate(vscode, document, julia, plan, isCurrent, output, progress, plots));
+}
+
+async function evaluate(vscode, document, julia, plan, isCurrent, output, progress, plots) {
     if (!plan || !isCurrent()) return false;
     if (plan.ranges.length === 0) return true;
     if (typeof julia?.executeInREPL !== 'function') {
@@ -58,7 +62,10 @@ async function evaluate(vscode, document, julia, plan, isCurrent, output) {
     }
 
     const config = vscode.workspace.getConfiguration('julia', document.uri);
-    if (config.get('execution.saveOnEval') === true) await document.save();
+    if (config.get('execution.saveOnEval') === true && !await document.save()) {
+        void vscode.window.showErrorMessage('Julia could not save the script. No cells were run.');
+        return false;
+    }
     const options = {
         filename: document.fileName,
         column: 0,
@@ -72,18 +79,36 @@ async function evaluate(vscode, document, julia, plan, isCurrent, output) {
     if (!isCurrent()) return false;
     output.clear(plan.ranges);
     let completed = true;
-    for (const cell of plan.ranges) {
+    // Refresh open tables once per run, including groups ending in blank cells.
+    let last = plan.ranges.length - 1;
+    if (plots?.variables?.tables?.().length) {
+        while (last > 0) {
+            const { start, end } = plan.ranges[last];
+            if (start < end && document.getText(new vscode.Range(new vscode.Position(start, 0),
+                document.lineAt(end - 1).range.end)).trim()) break;
+            --last;
+        }
+    }
+    for (const [index, cell] of plan.ranges.entries()) {
         if (!isCurrent()) return false;
         const { start, end } = cell;
         if (start === end) continue;
         const range = new vscode.Range(new vscode.Position(start, 0), document.lineAt(end - 1).range.end);
         const code = document.getText(range);
         if (!code.trim()) continue;
-        const result = await executeWithOutput(julia, code, { ...options, line: start });
+        progress(cell, index + 1);
+        let result;
+        try {
+            result = await executeWithOutput(julia, code, { ...options, line: start }, plots, index === last);
+        } catch (error) {
+            result = { stackframe: [], inline: `Julia execution failed. ${error.message || error}` };
+        }
         if (!isCurrent()) return false;
-        if (result) output.show(cell, result);
-        if (!result || result.stackframe) {
-            if (result?.inline) vscode.window.setStatusBarMessage(`Julia: ${result.inline}`, 3500);
+        result ??= { stackframe: [], inline: 'No response from Julia. Check the Julia REPL before running again.' };
+        output.show(cell, result);
+        if (result.stackframe) {
+            const summary = result.inline?.split('\n')[0] || 'Check the Julia REPL for details.';
+            vscode.window.setStatusBarMessage(`Julia stopped at line ${start + 1} · ${summary}`, 5000);
             completed = false;
             break;
         }
@@ -92,4 +117,4 @@ async function evaluate(vscode, document, julia, plan, isCurrent, output) {
     return completed && isCurrent();
 }
 
-module.exports = { planCellExecution, executeCellPlan };
+module.exports = { planCellExecution, executeCellPlan, queueExecution };

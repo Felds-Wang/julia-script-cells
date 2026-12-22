@@ -2,6 +2,7 @@ const vscode = require('vscode');
 const { createHash } = require('node:crypto');
 const { planCellExecution, executeCellPlan } = require('./cellExecution');
 const { createCellOutputs } = require('./cellOutputs');
+const { createPositronPlots } = require('./positronPlots');
 
 const childDelimiter = /^#[ \t]?%%>/;
 const rootDelimiter = /^#[ \t]?%%/;
@@ -12,12 +13,15 @@ function isScript(document) {
 }
 
 function isEmpty(document) {
-    return document.lineCount === 1 && document.lineAt(0).text.length === 0;
+    for (let line = 0; line < document.lineCount; line++) {
+        if (!document.lineAt(line).isEmptyOrWhitespace) return false;
+    }
+    return true;
 }
 
 function cellAt(cells, line) {
     const firstAfter = cells.findIndex(cell => cell.start > line);
-    return cells[(firstAfter === -1 ? cells.length : firstAfter) - 1];
+    return cells[Math.max(0, (firstAfter === -1 ? cells.length : firstAfter) - 1)];
 }
 
 function cellEnd(document, end) {
@@ -38,22 +42,44 @@ function insideJuliaLiteral(tree, offset) {
     return false;
 }
 
-function buildCells(document, patterns) {
+const syntaxTrees = new WeakMap();
+function parseJulia(document, change) {
+    const previous = syntaxTrees.get(document);
+    const source = document.getText();
+    let fragments;
+    // A single editor change and Lezer both use UTF-16 offsets. Reparse in
+    // full after skipped versions, simultaneous edits or line ending changes.
+    if (previous && previous.version + 1 === document.version && Number.isInteger(change?.rangeOffset) &&
+        previous.tree.length - change.rangeLength + change.text.length === source.length) {
+        const { TreeFragment } = require('@lezer/common');
+        const { rangeOffset: start, rangeLength, text } = change;
+        fragments = TreeFragment.applyChanges(TreeFragment.addTree(previous.tree), [
+            { fromA: start, toA: start + rangeLength, fromB: start, toB: start + text.length }
+        ]);
+    }
+    const tree = require('@plutojl/lezer-julia').parser.parse(source, fragments);
+    syntaxTrees.set(document, { version: document.version, tree });
+    return tree;
+}
+
+function buildCells(document, patterns, change) {
     const end = document.lineCount;
     const markers = [];
     let hasChildren = false;
     let syntaxTree;
     let mightContainLiteral = false;
+    let firstContent = end;
     let offset = 0;
     const eolWidth = document.eol === vscode.EndOfLine.CRLF ? 2 : 1;
     for (let line = 0; line < end; line++) {
         const source = document.lineAt(line).text;
+        if (line < firstContent && source.trim()) firstContent = line;
         const child = childDelimiter.test(source);
         const configured = !child && patterns.some(pattern => pattern.test(source));
         if (child || configured || rootDelimiter.test(source)) {
             let insideLiteral = false;
             if (mightContainLiteral) {
-                syntaxTree ??= require('@plutojl/lezer-julia').parser.parse(document.getText());
+                syntaxTree ??= parseJulia(document, change);
                 insideLiteral = insideJuliaLiteral(syntaxTree, offset + Math.max(0, source.search(/\S/)));
             }
             if (!insideLiteral) {
@@ -69,7 +95,7 @@ function buildCells(document, patterns) {
     const cells = [];
     let parent;
     let previous;
-    if (headings[0]?.line !== 0) {
+    if (!headings.length || firstContent < headings[0].line) {
         parent = previous = appendCell(cells, end, 0, null, false);
     }
 
@@ -81,7 +107,10 @@ function buildCells(document, patterns) {
         } else {
             if (previous) previous.end = line;
             if (parent) parent.end = line;
-            parent = previous = appendCell(cells, end, line, null, true);
+            previous = appendCell(cells, end, line, null, true);
+            // A missing parent must not give the first orphan control over its siblings.
+            if (child) previous.orphan = true;
+            parent = child ? undefined : previous;
         }
     }
     return cells;
@@ -123,30 +152,30 @@ async function newNotebook() {
 
 function activate(context) {
     const { window, workspace, languages, commands, Position, Range } = vscode;
+    const cellColor = key => new vscode.ThemeColor('juliaScriptCells.' + key);
     const headingStyle = window.createTextEditorDecorationType({
         isWholeLine: true,
         borderStyle: 'solid',
         borderWidth: '2px 0 0 0',
-        light: { borderColor: '#73849a', backgroundColor: 'rgba(65, 96, 130, 0.14)' },
-        dark: { borderColor: '#8496ad', backgroundColor: 'rgba(140, 167, 201, 0.18)' }
+        borderColor: cellColor('headingBorder'),
+        backgroundColor: cellColor('headingBackground')
     });
-    const titleColor = new vscode.ThemeColor('juliaScriptCells.headingForeground');
+    const titleColor = cellColor('headingForeground');
+    const childTitleColor = cellColor('childHeadingForeground');
     const titleStyle = window.createTextEditorDecorationType({
         color: titleColor,
         fontWeight: '600'
     });
-    const railStyle = window.createTextEditorDecorationType({
+    const activeStyle = window.createTextEditorDecorationType({
         isWholeLine: true,
-        borderWidth: '0 0 0 2px',
-        borderStyle: 'solid',
-        borderColor: new vscode.ThemeColor('focusBorder')
+        backgroundColor: cellColor('activeBackground')
     });
     const childHeadingStyle = window.createTextEditorDecorationType({
         isWholeLine: true,
         borderStyle: 'solid',
         borderWidth: '1px 0 0 2px',
-        light: { borderColor: '#477f82', backgroundColor: 'rgba(59, 119, 123, 0.10)' },
-        dark: { borderColor: '#578f91', backgroundColor: 'rgba(94, 162, 166, 0.10)' }
+        borderColor: cellColor('childHeadingBorder'),
+        backgroundColor: cellColor('childHeadingBackground')
     });
     const numberStyle = window.createTextEditorDecorationType({
         after: {
@@ -155,8 +184,15 @@ function activate(context) {
             margin: '0 1em 0 0'
         }
     });
+    const childTitleStyle = window.createTextEditorDecorationType({
+        color: childTitleColor,
+        fontWeight: '600'
+    });
     let headingCache = new WeakMap();
     const modeSettings = () => workspace.getConfiguration('juliaScriptCells');
+    const nativePlots = createPositronPlots(vscode, context);
+    if (nativePlots) void commands.executeCommand('setContext', 'juliaScriptCells.positron', true);
+    const plotTarget = () => modeSettings().get('usePositronPlots', true) ? nativePlots : undefined;
     let researchMode = modeSettings().get('researchMode', true);
     const outputs = createCellOutputs(vscode, context, runFingerprint, () => researchMode);
     const modeButton = window.createStatusBarItem('juliaMode', vscode.StatusBarAlignment.Left, 110);
@@ -172,7 +208,7 @@ function activate(context) {
         modeButton.show();
     }
 
-    function cellIndex(document) {
+    function cellIndex(document, change) {
         const cached = headingCache.get(document);
         if (cached?.version === document.version) return cached;
 
@@ -185,7 +221,7 @@ function activate(context) {
                 console.warn(`Invalid Julia cell delimiter: ${pattern}`, error);
             }
         }
-        const cells = buildCells(document, patterns);
+        const cells = buildCells(document, patterns, change);
         const index = {
             version: document.version,
             cells,
@@ -237,17 +273,19 @@ function activate(context) {
                 range: prefix,
                 renderOptions: {
                     before: childNumber ? { contentText: ' ', width: '1.3em' } : undefined,
-                    after: { contentText: `CELL ${number}` }
+                    after: { contentText: `CELL ${number}`, color: childNumber ? childTitleColor : titleColor }
                 }
             });
         }
         editor.setDecorations(headingStyle, roots);
-        editor.setDecorations(titleStyle, [...roots, ...children]);
+        editor.setDecorations(titleStyle, roots);
+        editor.setDecorations(childTitleStyle, children);
         editor.setDecorations(childHeadingStyle, children);
         editor.setDecorations(numberStyle, numbers);
     }
 
     const lensesChanged = new vscode.EventEmitter();
+    const pending = new Set();
     let activeCell;
 
     function refreshActiveCell() {
@@ -263,7 +301,7 @@ function activate(context) {
         if (canDelete !== Boolean(activeCell?.cell.explicit)) {
             void commands.executeCommand('setContext', 'juliaScriptCells.canDelete', canDelete);
         }
-        const canInsertChild = Boolean(cell?.parentStart === null && !isEmpty(document));
+        const canInsertChild = Boolean(cell?.parentStart === null && !cell.orphan && current.usePlanner);
         if (canInsertChild !== Boolean(activeCell?.canInsertChild)) {
             void commands.executeCommand('setContext', 'juliaScriptCells.canInsertChild', canInsertChild);
         }
@@ -278,12 +316,12 @@ function activate(context) {
             void commands.executeCommand('setContext', 'juliaScriptCells.hasCells', Boolean(current?.hasCells));
         }
         if (current?.editor !== activeCell?.editor || current?.cell !== activeCell?.cell) {
-            if (activeCell && activeCell.editor !== editor) activeCell.editor.setDecorations(railStyle, []);
+            if (activeCell && activeCell.editor !== editor) activeCell.editor.setDecorations(activeStyle, []);
             if (cell) {
                 const end = document.lineAt(cell.ownEnd - 1).range.end;
-                editor.setDecorations(railStyle, [new Range(cell.start, 0, end.line, end.character)]);
+                editor.setDecorations(activeStyle, [new Range(cell.start, 0, end.line, end.character)]);
             } else if (activeCell?.editor === editor) {
-                editor?.setDecorations(railStyle, []);
+                editor?.setDecorations(activeStyle, []);
             }
             activeCell = current && { ...current, canInsertChild, canFold };
             lensesChanged.fire();
@@ -323,6 +361,7 @@ function activate(context) {
             const uri = document.uri.toString();
             const selected = activeCell?.editor.document === document ? activeCell.cell : undefined;
             const lenses = [];
+            const jobs = [...pending].filter(job => job.index === index);
             let firstChild;
             for (const cell of index.cells) {
                 const { start: line, end, ownEnd, parentStart, explicit } = cell;
@@ -339,10 +378,16 @@ function activate(context) {
                 }));
                 if (!empty) {
                     const scope = isChild ? 'this child cell' : hasChildren ? 'this cell and all its children' : 'this cell';
-                    lens('run', 'Run', 'run', `Run ${scope} in the Julia REPL`);
+                    const job = jobs.find(job => job.line === line);
+                    if (job) {
+                        lens(job.running ? 'sync~spin' : 'clock', job.running ? 'Running' : 'Queued',
+                            'run', job.running ? 'Julia is evaluating this cell' : 'Waiting for the Julia REPL');
+                    } else {
+                        lens('run', 'Run', 'run', `Run ${scope} in the Julia REPL`);
+                    }
                 }
                 if (!empty && controls) {
-                    if (isChild ? line !== firstChild : line !== 0) {
+                    if (isChild ? line !== firstChild : cell !== index.cells[0]) {
                         const above = isChild ? 'Run the preceding sibling child cells in order' : 'Run the preceding cells and their children in order';
                         lens('run-above', 'Run Above', 'runAbove', above);
                     }
@@ -353,13 +398,13 @@ function activate(context) {
                     // The word joiner preserves the clickable en space through CodeLens title trimming.
                     const below = isChild ? 'Add a sibling child cell below' : 'Add a cell after this cell and its children';
                     lens('add', 'Add', 'insertBelow', below, empty ? '' : '\u2060\u2002');
-                    if (!empty && !isChild) {
+                    if (!empty && !isChild && !cell.orphan) {
                         lens('add', 'Add Child', 'insertChild', 'Add a child cell to this cell');
                     }
                 }
                 if (isSelected && explicit) {
                     const scope = hasChildren ? 'Delete this cell and its children (Undo available)' : 'Delete this cell heading and code (Undo available)';
-                    lens('trash', 'Delete', 'delete', scope);
+                    lens('trash', hasChildren ? 'Delete Group' : 'Delete', 'delete', scope);
                 }
             }
             return lenses;
@@ -381,7 +426,10 @@ function activate(context) {
         if (typeof uri !== 'string' || !Number.isInteger(line) || typeof fingerprint !== 'string') return;
         if (mode === 'above' && line === 0) return;
         const julia = vscode.extensions.getExtension('julialang.language-julia');
-        if (!julia) return;
+        if (!julia) {
+            void window.showErrorMessage('Install or enable the Julia language extension to run cells.');
+            return;
+        }
         if (!julia.isActive) await julia.activate();
         let editor = window.activeTextEditor;
         if (editor?.document.uri.toString() !== uri) {
@@ -398,10 +446,41 @@ function activate(context) {
         if (cellAt(index.cells, line)?.start !== line) return;
 
         const plan = planCellExecution(index.cells, line, mode);
+        if (!plan?.ranges.length) return;
+        const first = plan.ranges[0].cellStart;
+        const last = plan.ranges.at(-1).cellStart;
+        // A Run or Run Below click inside a pending batch must not schedule the same work twice.
+        if ([...pending].some(job => job.index === index &&
+            ((job.first === first && job.last === last) || (job.line <= first && last <= job.last)))) {
+            window.setStatusBarMessage('Julia is already running or waiting to run this selection.', 2000);
+            return;
+        }
+        const job = { index, first, last, line: first, running: false };
+        pending.add(job);
+        lensesChanged.fire();
         const selections = editor.selections;
         const isCurrent = () => document.version === index.version && cellIndex(document) === index;
-        const completed = await executeCellPlan(vscode, document, julia.exports, plan, isCurrent,
-            outputs.forRun(document, fingerprint, index.cells));
+        let progress;
+        let completed;
+        try {
+            completed = await executeCellPlan(vscode, document, julia.exports, plan, isCurrent,
+                outputs.forRun(document, fingerprint, index.cells), (range, step) => {
+                    job.line = range.cellStart;
+                    job.running = true;
+                    lensesChanged.fire();
+                    progress?.dispose();
+                    const count = plan.ranges.length > 1 ? `  (${step}/${plan.ranges.length})` : '';
+                    progress = window.setStatusBarMessage(`$(sync~spin) Julia · Line ${range.start + 1}${count}`);
+                }, nativePlots);
+            if (editor === window.activeTextEditor) await nativePlots?.variables?.showConsole();
+            if (!isCurrent()) {
+                window.setStatusBarMessage('Julia stopped updating results because the script changed. Run again to refresh.', 4500);
+            }
+        } finally {
+            progress?.dispose();
+            pending.delete(job);
+            lensesChanged.fire();
+        }
         if (researchMode && completed && plan.nextStart !== undefined && editor === window.activeTextEditor && isCurrent() &&
             editor.selections.length === selections.length &&
             editor.selections.every((selection, i) => selection.isEqual(selections[i]))) {
@@ -425,19 +504,34 @@ function activate(context) {
         const end = cellEnd(doc, cell.end);
         if (operation === 'delete') {
             if (!explicit) return;
+            if (cell.ownEnd < cell.end) {
+                const children = cellIndex(doc).cells.filter(item => item.parentStart === start).length;
+                const version = doc.version;
+                const choice = await window.showWarningMessage(
+                    `Delete this cell and ${children === 1 ? 'its child cell' : 'all ' + children + ' child cells'}?`,
+                    { modal: true, detail: 'You can undo the deletion in the editor.' }, 'Delete Group');
+                if (choice !== 'Delete Group' || !researchMode || editor !== window.activeTextEditor ||
+                    doc.version !== version) return;
+            }
             const range = new Range(new Position(start, 0), end);
             await editor.edit(edit => edit.delete(range));
             return;
         }
 
         const addChild = operation === 'child';
-        if (addChild && (parentStart !== null || isEmpty(doc))) return;
+        const empty = isEmpty(doc);
+        if (addChild && (parentStart !== null || cell.orphan || empty)) return;
         const marker = addChild || parentStart !== null ? '# %%>' : '# %%';
         const eol = doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
-        const prefix = end.character ? eol : '';
+        const at = empty ? new Position(0, 0) : end;
+        // An empty last cell still needs a line for typing after another cell is added.
+        const last = cellAt(cellIndex(doc).cells, cell.end - 1);
+        const keepBody = last.explicit && cell.end === doc.lineCount &&
+            (end.line === last.start || (end.line === last.start + 1 && end.character === 0));
+        const prefix = (at.character ? eol : '') + (keepBody ? eol : '');
         const suffix = cell.end === doc.lineCount ? '' : eol;
-        if (await editor.edit(edit => edit.insert(end, prefix + marker + eol + suffix))) {
-            const cursor = new Position(end.line + (prefix ? 2 : 1), 0);
+        if (await editor.edit(edit => edit.insert(at, prefix + marker + eol + suffix))) {
+            const cursor = new Position(at.line + prefix.length / eol.length + 1, 0);
             editor.selection = new vscode.Selection(cursor, cursor);
             editor.revealRange(editor.selection);
         }
@@ -457,7 +551,7 @@ function activate(context) {
     context.subscriptions.push(modeButton,
         commands.registerCommand('juliaScriptCells.toggleMode', () =>
             modeSettings().update('researchMode', !modeSettings().get('researchMode', true), vscode.ConfigurationTarget.Global)),
-        headingStyle, titleStyle, railStyle, childHeadingStyle, numberStyle, lensesChanged, foldsChanged,
+        headingStyle, titleStyle, activeStyle, childHeadingStyle, numberStyle, childTitleStyle, lensesChanged, foldsChanged,
         languages.registerCodeLensProvider(selector, provider),
         languages.registerFoldingRangeProvider(selector, foldingProvider),
         commands.registerCommand('juliaScriptCells.run', (...args) => runCell('run', ...args)),
@@ -471,8 +565,9 @@ function activate(context) {
         commands.registerCommand('juliaScriptCells.fold', () => setCellFold(true)),
         commands.registerCommand('juliaScriptCells.unfold', () => setCellFold(false)),
         commands.registerCommand('juliaScriptCells.newNotebook', newNotebook),
+        commands.registerCommand('juliaScriptCells.showVariables', () => commands.executeCommand('positronVariables.focus')),
         commands.registerCommand('juliaScriptCells.showPlotPane', () =>
-            commands.executeCommand('language-julia.show-plotpane')),
+            commands.executeCommand(plotTarget() ? 'workbench.panel.positronPlots.focus' : 'language-julia.show-plotpane')),
         window.onDidChangeActiveTextEditor(refreshActiveCell),
         window.onDidChangeTextEditorSelection(({ textEditor }) => {
             if (textEditor === window.activeTextEditor) refreshActiveCell();
@@ -488,10 +583,12 @@ function activate(context) {
             }
         }),
         workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
-            if (contentChanges.length === 0) return;
-            window.visibleTextEditors.filter(editor => editor.document === document).forEach(decorate);
+            if (!contentChanges.length || (!researchMode && !outputs.hasHistory(document))) return;
+            const change = contentChanges.length === 1 ? contentChanges[0] : undefined;
+            const index = isScript(document) ? cellIndex(document, change) : undefined;
+            if (researchMode) window.visibleTextEditors.filter(editor => editor.document === document).forEach(decorate);
             const earliestLine = contentChanges.reduce((earliest, change) => Math.min(earliest, change.range.start.line), Infinity);
-            outputs.changed(document, earliestLine, isScript(document) ? cellIndex(document) : undefined);
+            outputs.changed(document, earliestLine, index);
             if (window.activeTextEditor?.document === document) refreshActiveCell();
         }),
         workspace.onDidChangeConfiguration(event => {

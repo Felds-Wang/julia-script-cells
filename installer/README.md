@@ -1,10 +1,12 @@
-# Install or update Julia Script Cells 1.4.3 for VS Code on Windows
+# Install or update Julia Script Cells 1.8.0 for VS Code on Windows
 
 1. Install desktop VS Code and Node.js LTS. Open a fresh terminal and check that `code --version` and `node --version` both work. [VS Code download](https://code.visualstudio.com/Download) · [Node.js download](https://nodejs.org/en/download)
 2. Extract the Windows installer ZIP. Open the extracted folder and double-click **Install-Julia.cmd**.
 3. Fully quit and reopen VS Code. Open a saved `.jl` file and look for **Julia Research Mode** in the status bar. Click it to switch to **Julia Editor Mode** and click again to return.
 
 The installer reuses Julia when it finds an existing installation. If Julia is missing and WinGet is available, it installs Julia from the WinGet catalog. It installs the Julia language extension if needed, adds the bundled Julia Script Cells VSIX, and configures VS Code to show cell results and plots. It creates a backup of each existing configuration file it changes.
+
+For the optional research themes, press **Ctrl+K**, then **Ctrl+T** and choose **Julia Research Light** or **Julia Research Dark**. Choose your previous theme there to switch back.
 
 ## PowerShell
 

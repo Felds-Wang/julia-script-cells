@@ -43,7 +43,7 @@ function document(name, source, languageId = 'julia') {
         fileName: name,
         languageId,
         lineCount: lines.length,
-        update(next, changedLines) {
+        update(next, changedLines, edit) {
             const nextLines = next.split('\n');
             const firstDifference = lines.findIndex((line, i) => line !== nextLines[i]);
             source = next;
@@ -51,7 +51,7 @@ function document(name, source, languageId = 'julia') {
             this.lineCount = lines.length;
             this.version++;
             const starts = changedLines ?? [firstDifference];
-            state.change({ document: this, contentChanges: starts.map(line => ({ range: new Range(line, 0, line, 0) })) });
+            state.change({ document: this, contentChanges: starts.map(line => ({ range: new Range(line, 0, line, 0), ...edit })) });
         },
         getText(range) {
             if (!range) {
@@ -130,6 +130,11 @@ const window = {
     onDidChangeTextEditorVisibleRanges: callback => { state.viewport = callback; },
     tabGroups: { onDidChangeTabs: callback => { state.tabs = callback; } },
     setStatusBarMessage: message => { state.message = message; },
+    async showWarningMessage(message, options, action) {
+        assert.equal(options.modal, true);
+        state.warning = message;
+        return state.confirmGroup ? action : undefined;
+    },
     async showTextDocument(document, viewColumn) {
         this.activeTextEditor = this.visibleTextEditors.find(editor => editor.document === document && editor.viewColumn === viewColumn);
         state.focus();
@@ -138,6 +143,7 @@ const window = {
 };
 const api = {
     window,
+    env: { clipboard: { async writeText(text) { state.copied = text; } } },
     workspace: {
         getConfiguration(section, scope) {
             if (section === 'juliaScriptCells') {
@@ -198,7 +204,7 @@ const api = {
 };
 
 // This suite exercises the extension host around a simulated Julia transport.
-require.cache[require.resolve('./cellCapture')] = { exports: {
+require.cache[require.resolve('./cellCapture')] = { loaded: true, exports: {
     executeWithOutput: (julia, code, options) => julia.executeInREPL(code, options)
 } };
 const exportsObject = {};
@@ -360,6 +366,99 @@ async function checkBoundaryEdits() {
     console.log('PASS: general-mode edits preserve surviving boundaries, merge deleted ones, refresh folds/results, and support exact Undo');
 }
 
+async function checkIncrementalEdits() {
+    const prefix = '# %% First\n' + 'x = "🌍"\n'.repeat(220);
+    const suffix = '# %%> Child\n' + 'y = "note"\n'.repeat(220) + '# """\n# %% Last\n42';
+    const file = editor(document('typing.jl', prefix + suffix));
+    window.visibleTextEditors.push(file);
+    state.visible(window.visibleTextEditors);
+    const headings = () => Array.from(file.decorations[4], item => item.range.start.line);
+    assert.deepEqual(headings(), [0, 221, 443]);
+    const text = 'doc = """\n';
+    const rangeOffset = prefix.length;
+    file.document.update(prefix + text + suffix, [221], { rangeOffset, rangeLength: 0, text });
+    assert.deepEqual(headings(), [0, 444], 'turning code into a multiline string hides the child marker');
+    file.document.update(prefix + suffix, [221], { rangeOffset, rangeLength: text.length, text: '' });
+    assert.deepEqual(headings(), [0, 221, 443], 'deleting a string opener restores the child marker');
+    file.document.update(prefix + '#=\n' + suffix.replace('# """', '=#'), [221, 442]);
+    assert.deepEqual(headings(), [0, 444], 'simultaneous edits preserve block comment boundaries');
+    const toggle = state.registered['juliaScriptCells.toggleMode'];
+    await toggle();
+    const reads = file.document.fullReads;
+    file.document.update(prefix + suffix, [221, 443]);
+    assert.equal(file.document.fullReads, reads, 'Editor Mode skips parsing scripts without results');
+    await toggle();
+    assert.deepEqual(headings(), [0, 221, 443]);
+    window.visibleTextEditors.pop();
+    state.visible(window.visibleTextEditors);
+    console.log('PASS: incremental Julia edits, UTF-16 offsets, multiline markers and mode changes');
+}
+
+async function checkEverydayEdits() {
+    const file = editor(document('daily.jl', '\n'), 9);
+    const doc = file.document;
+    window.visibleTextEditors.push(file);
+    await window.showTextDocument(doc, 9);
+    assert.deepEqual(names(file, 0), ['Add']);
+    await invoke(actions(file, 0)[0]);
+    assert.deepEqual(file.edits.pop(), { position: new Position(0, 0), text: '# %%\n' });
+    doc.update('# %%\n');
+    await state.registered['juliaScriptCells.insertBelow']();
+    assert.deepEqual(file.edits.pop(), { position: new Position(1, 0), text: '\n# %%\n' });
+    assert.equal(file.selection.active.line, 3);
+    doc.update('# %%\n\n# %%\n');
+    assert.deepEqual(Array.from(file.decorations[4], item => item.range.start.line), [0, 2]);
+    doc.update('# %% Parent\n42\n# %%>\n');
+    file.selection = cursor(0);
+    await state.registered['juliaScriptCells.insertChild']();
+    assert.equal(file.edits.pop().text, '\n# %%>\n', 'adding a second child leaves a line for the first');
+
+    const plain = '# %% First\n42';
+    doc.update(plain, [0]);
+    file.selection = cursor(0);
+    state.onRun = () => ({ inline: '42', elapsedNs: 2400 });
+    const plainRun = state.registered['juliaScriptCells.run']();
+    assert.equal(await Promise.race([plainRun.then(() => true), pause(0).then(() => false)]), true,
+        'plain results release the Julia queue before the next timer tick');
+    assert.equal(insets(file).length, 1);
+    for (const suffix of ['\n# %%\n', '\n', '\n# %%> A\n', '\n# %%> A\n123', '\n']) {
+        doc.update(plain + suffix, [suffix === '\n# %%\n' ? 1 : 2]);
+        assert.deepEqual(insets(file).map(out => out.line), [1], 'keep the result above an edited final boundary');
+    }
+    doc.update(plain + '0', [1]);
+    assert.equal(insets(file).length, 0, 'edits to actual code still clear the result');
+    doc.update('\n# %%> A\n1\n# %%> B\n2\n# %% End\n3', [0]);
+    file.selection = cursor(1);
+    executed();
+    assert.deepEqual(names(file, 1), ['Run', 'Run Below', 'Add', 'Delete']);
+    await invoke(actions(file, 1)[0]);
+    assert.deepEqual(executed(), [['daily.jl', 2]], 'an orphan cannot run sibling cells');
+    await state.registered['juliaScriptCells.delete']();
+    assert.deepEqual(file.edits.pop(), new Range(1, 0, 3, 0));
+
+    state.onRun = () => { throw new Error('REPL disconnected'); };
+    await state.registered['juliaScriptCells.runAll']();
+    assert.match(insets(file)[0].webview.html, /REPL disconnected/);
+    assert.deepEqual(executed(), [['daily.jl', 2]]);
+    state.onRun = () => ({ stdout: 'start\rmiddle\r\nend\n'.repeat(10), stackframe: [], inline: 'error <first>' });
+    await state.registered['juliaScriptCells.run']();
+    const inset = insets(file)[0];
+    assert.match(inset.webview.html, /error &lt;first&gt;<\/span>\nstart\nmiddle\nend/);
+    assert.match(inset.webview.html, /Expand · 31 lines/);
+    inset.webview.receive({ type: 'position', top: 90, left: 12 });
+    inset.webview.receive({ type: 'toggle-output' });
+    assert.match(insets(file)[0].webview.html, /"top":90,"left":12/);
+    assert.equal(insets(file)[0].height, 25);
+    insets(file)[0].webview.receive({ type: 'wide-output' });
+    assert.equal(insets(file)[0].height, 26);
+    insets(file)[0].webview.receive({ type: 'wide-output' });
+    assert.equal(insets(file)[0].height, 26, 'a scrollbar can add only one row');
+    executed();
+    window.visibleTextEditors = window.visibleTextEditors.filter(view => view !== file);
+    state.visible(window.visibleTextEditors);
+    console.log('PASS: consecutive additions, final-cell edits, orphan boundaries, REPL errors, wide and scrolled results');
+}
+
 async function check() {
     assert.deepEqual(names(first, 0), ['Run', 'Run Below', 'Add', 'Add Child']);
     assert.deepEqual(names(first, 2), ['Run']);
@@ -516,6 +615,12 @@ async function check() {
     await invoke(actions(nested, 1).at(-3));
     assert.deepEqual(nested.edits.at(-1), { position: new Position(11, 0), text: '# %%\n\n' });
     nested.selection = cursor(2);
+    assert.equal(names(nested, 1).at(-1), 'Delete Group');
+    const beforeCancel = nested.edits.length;
+    await invoke(actions(nested, 1).at(-1));
+    assert.match(state.warning, /3 child cells/);
+    assert.equal(nested.edits.length, beforeCancel);
+    state.confirmGroup = true;
     await invoke(actions(nested, 1).at(-1));
     assert.deepEqual(nested.edits.at(-1), new Range(1, 0, 11, 0));
     console.log('PASS: parent and child controls, hierarchy markers, native ranges, active-child boundaries and nested run scopes');
@@ -536,6 +641,11 @@ async function check() {
     });
     const runBelow = invoke(actions(flat, 0)[1]);
     await lastStarted;
+    assert.equal(names(flat, 2)[0], 'Running');
+    await state.registered['juliaScriptCells.runAll']();
+    await invoke(actions(flat, 2)[0]);
+    assert.match(state.message, /already running/);
+    assert.equal(state.executed.length, 2, 'a double click must not rerun the script');
     assert.equal(insets(flat).length, 0, 'a batch leaves its webviews unmounted while new Julia views are opening');
     await pause(180);
     assert.deepEqual(insets(flat).map(({ line }) => line), [1], 'a completed cell is visible while the later cell is still running');
@@ -587,6 +697,8 @@ async function check() {
     assert.match(insets(flat)[0].webview.html, />5<\/pre>/, 'recent plot layout changes rebuild visible output content');
     await checkModeToggle(flat, flatSplit, flatSource);
     await checkBoundaryEdits();
+    await checkIncrementalEdits();
+    await checkEverydayEdits();
     await window.showTextDocument(flat.document, 5);
     const baseline = insets(flat)[0];
     flat.document.update(flatSource.replace('5 + 8', '5 + 9'));
@@ -612,7 +724,10 @@ async function check() {
     assert.match(stdout.webview.html, /re-run\n&amp; &lt;tag&gt;<\/pre>/);
     assert.equal(stdout.height, 3);
     assert.match(stdout.webview.html, />Elapsed 3\.20 μs<\/div>/);
-    assert.doesNotMatch(stdout.webview.html, /<button/);
+    assert.doesNotMatch(stdout.webview.html, /<button [^>]*aria-expanded/);
+    assert.match(stdout.webview.html, /class="copy"/);
+    stdout.webview.receive({ type: 'copy-output', text: 'ignore untrusted content' });
+    assert.equal(state.copied, 're-run\n& <tag>');
     assert.match(insets(flat).find(({ line }) => line === 3).webview.html, />13<\/pre>/);
     executed();
 
@@ -642,7 +757,7 @@ async function check() {
     await invoke(actions(nested, 1)[0]);
     assert.deepEqual(executed(), [['nested.jl', 2], ['nested.jl', 4], ['nested.jl', 8]], 'a scoped run stops at its failed cell');
     assert.deepEqual(insets(nested).map(({ line }) => line), [2, 6, 8], 'a root preamble and children have distinct anchors');
-    assert.match(insets(nested)[2].webview.html, /ERROR: UndefVarError\nmessage<\/pre>/);
+    assert.match(insets(nested)[2].webview.html, /ERROR: UndefVarError\nmessage<\/span><\/pre>/);
     assert.match(insets(nested)[2].webview.html, />Elapsed 3\.14 μs<\/div>/);
     assert.match(insets(nested)[2].webview.html, /vscode-errorForeground/);
     const nestedSource = nested.document.getText();
@@ -670,6 +785,7 @@ async function check() {
     flat.document.update(flatSource);
     finish({ inline: 'stale' });
     await running;
+    assert.match(state.message, /script changed/);
     assert.deepEqual(insets(flat).map(({ line }) => line), [3], 'an edit followed by Undo cannot revive an in-flight run');
 
     state.delimiters = ['^##'];

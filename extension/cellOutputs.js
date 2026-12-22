@@ -5,10 +5,15 @@ const autoExpandLines = 12;
 const expandedLines = 24;
 
 function outputLayout(editor, output) {
-    const expanded = output.expanded.get(editor) ?? (output.textRows <= autoExpandLines);
-    const lines = Math.min(output.textRows, expanded ? expandedLines : previewLines);
+    let view = output.views.get(editor);
+    if (!view) {
+        view = { expanded: output.textRows <= autoExpandLines, wide: false, top: 0, left: 0 };
+        output.views.set(editor, view);
+    }
+    const lines = Math.min(output.textRows, view.expanded ? expandedLines : previewLines);
     const header = Boolean(output.duration) || output.textRows > previewLines;
-    return { expanded, rows: lines + Number(header) };
+    const rows = lines + Number(header);
+    return { view, rows: rows + Number(view.wide) };
 }
 
 function formatDuration(elapsedNs) {
@@ -21,23 +26,54 @@ function formatDuration(elapsedNs) {
 
 function outputText(result) {
     const error = Boolean(result.stackframe);
-    const stdout = result.stdout?.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').trimEnd();
+    const stdout = result.stdout?.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\r\n?/g, '\n').trimEnd();
     const inline = result.inline?.trim();
     const plain = result.all?.match(/^\s*```[^\n]*\n([\s\S]*?)\n```(?:\n|$)/)?.[1];
     // Julia returns a check mark for cells ending in `nothing` or a semicolon.
     const value = result.valueText ??
         (inline && inline !== '✓' && inline !== 'nothing' && !result.rich ? (plain || inline) : undefined);
-    const text = [stdout, value].filter(Boolean).join('\n');
+    const errorText = error ? (value?.trim() || 'Julia reported an error. Check the Julia REPL for details.') : '';
+    const text = (error ? [errorText, stdout] : [stdout, value]).filter(Boolean).join('\n');
     const duration = formatDuration(result.elapsedNs);
-    return (text || duration) && { text, duration, error };
+    return (text || duration) && { text, duration, error, errorText };
 }
 
-function setupOutput() {
+function setupOutput(view) {
     const vscode = acquireVsCodeApi();
-    document.querySelector('button')?.addEventListener('click', () => {
+    document.querySelector('[aria-expanded]')?.addEventListener('click', () => {
         vscode.postMessage({ type: 'toggle-output' });
     });
+    document.querySelector('.copy')?.addEventListener('click', () => {
+        vscode.postMessage({ type: 'copy-output' });
+    });
     const main = document.querySelector('main');
+    const result = document.querySelector('pre');
+    if (result) {
+        // Monaco can size the inset to the longest code line, beyond the visible split.
+        // Keep controls and the scrollbar inside the part the user can actually see.
+        new IntersectionObserver(([entry]) => {
+            const { left, width } = entry.intersectionRect;
+            if (width < 80) return;
+            document.body.style.paddingLeft = Math.max(0, left) + 'px';
+            document.body.style.width = width >= entry.boundingClientRect.width - 1 ? '' : Math.floor(width) + 'px';
+        }, { threshold: Array.from({ length: 101 }, (_, i) => i / 100) }).observe(document.documentElement);
+        let restored = false;
+        new ResizeObserver(() => {
+            if (!result.clientWidth || !main.clientHeight) return;
+            if (!restored) {
+                result.scrollTo(view.left, view.top);
+                restored = true;
+            }
+            // A horizontal scrollbar can cover most of a one-line result in a narrow split.
+            if (!view.wide && result.offsetHeight > result.clientHeight && result.scrollWidth > result.clientWidth) {
+                view.wide = true;
+                vscode.postMessage({ type: 'wide-output' });
+            }
+        }).observe(result);
+        result.addEventListener('scroll', () => {
+            vscode.postMessage({ type: 'position', top: result.scrollTop, left: result.scrollLeft });
+        });
+    }
     let remaining = 0;
     addEventListener('wheel', event => {
         // Alt/Option keeps vertical scrolling inside long output. Horizontal gestures stay native.
@@ -58,43 +94,55 @@ function setupOutput() {
 }
 
 function insetContent(output, layout) {
-    const text = output.text.replace(/[&<>]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[character]));
+    const escape = text => text.replace(/[&<>]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[character]));
+    const text = output.error ? `<span class="error">${escape(output.errorText)}</span>${escape(output.text.slice(output.errorText.length))}` : escape(output.text);
     const nonce = randomBytes(16).toString('base64');
-    const color = output.error ? 'errorForeground' : 'focusBorder';
+    const border = output.error ? 'var(--vscode-errorForeground)' :
+        'var(--vscode-juliaScriptCells-outputBorder, var(--vscode-focusBorder))';
     const timing = output.duration ? `<div class="duration">${output.duration}</div>` : '';
     let toggle = '';
     if (output.textRows > previewLines) {
-        const action = layout.expanded ? 'Collapse' : 'Expand';
-        toggle = `<button type="button" aria-expanded="${layout.expanded}" aria-controls="result">${action} · ${output.textRows} lines</button>`;
+        const action = layout.view.expanded ? 'Collapse' : 'Expand';
+        toggle = `<button type="button" aria-expanded="${layout.view.expanded}" aria-controls="result">${action} · ${output.textRows} lines</button>`;
     }
-    const header = timing || toggle ? `<header>${timing}${toggle}</header>` : '';
-    const result = text ? `<pre id="result" tabindex="0">${text}</pre>` : '';
+    const copy = text ? '<button type="button" class="copy" title="Copy the entire displayed result">Copy</button>' : '';
+    const header = timing || toggle ? `<header>${timing}${toggle}${copy}</header>` : '';
+    const result = text ? `<pre id="result" tabindex="0" aria-label="Cell result">${text}</pre>` : '';
     return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
 <style>
 html,body{height:100%;margin:0;overflow:hidden}
-main{box-sizing:border-box;height:100%;display:flex;flex-direction:column;margin:0 ${output.child ? '1.6em' : '0'};
-font:var(--vscode-editor-font-size, 13px)/1.25 var(--vscode-editor-font-family, monospace);
-color:var(--vscode-${output.error ? 'errorForeground' : 'editor-foreground'});
-background:var(--vscode-editorWidget-background);border-left:2px solid var(--vscode-${color})}
-header{display:flex;align-items:center;gap:0.8em;flex:none;padding:0 0.6em;white-space:nowrap}
-.duration{overflow:hidden;text-overflow:ellipsis;color:var(--vscode-descriptionForeground);font-variant-numeric:tabular-nums}
+main{box-sizing:border-box;height:100%;display:flex;flex-direction:column;margin:0 1.6em 0 ${output.child ? '1.3em' : '0'};
+font:var(--vscode-editor-font-size, 13px)/calc(100vh / ${layout.rows}) var(--vscode-editor-font-family, monospace);
+color:var(--vscode-editor-foreground);
+background:var(--vscode-juliaScriptCells-outputBackground, var(--vscode-editorWidget-background));
+border-left:2px solid ${border}}
+.error{color:var(--vscode-errorForeground)}
+header{display:flex;align-items:center;gap:0.5em;flex:none;padding:0 0.6em;white-space:nowrap;
+font-family:var(--vscode-font-family);font-size:min(12px,var(--vscode-editor-font-size,13px))}
+.duration{overflow:hidden;text-overflow:ellipsis;color:var(--vscode-juliaScriptCells-outputTimingForeground, var(--vscode-descriptionForeground));font-variant-numeric:tabular-nums}
 button{border:0;border-radius:4px;padding:0 0.4em;background:transparent;color:var(--vscode-textLink-foreground);
-font:inherit;font-family:var(--vscode-font-family);cursor:pointer}
+font:inherit;cursor:pointer}
+.copy{margin-left:auto;color:var(--vscode-juliaScriptCells-outputTimingForeground, var(--vscode-descriptionForeground))}
+main:not(:hover,:focus-within) .copy{opacity:0}
 button:hover{background:var(--vscode-toolbar-hoverBackground)}
 button:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:-1px}
-pre{flex:auto;min-height:0;margin:0;padding:0 0.6em;overflow:auto;font:inherit}
-main:has(button){line-height:calc(100vh / ${layout.rows})}
+pre{flex:auto;min-height:0;margin:0;padding:0 0.6em;overflow:auto;font:inherit;scrollbar-color:auto}
 /* Use a non-overlay scrollbar even when macOS hides the system scrollbar. */
-header:has(button) + pre{scrollbar-color:auto}
 pre::-webkit-scrollbar{width:13px;height:10px}
 pre::-webkit-scrollbar-track{background:var(--vscode-editor-background)}
-pre::-webkit-scrollbar-thumb{background:var(--vscode-scrollbarSlider-background);border:2px solid transparent;
+pre::-webkit-scrollbar-thumb{background-color:color-mix(in srgb, var(--vscode-editor-foreground) 42%, transparent);border:2px solid transparent;
 background-clip:padding-box;border-radius:8px;min-height:24px}
 pre::-webkit-scrollbar-thumb:hover{background-color:var(--vscode-scrollbarSlider-hoverBackground)}
 pre::-webkit-scrollbar-thumb:active{background-color:var(--vscode-scrollbarSlider-activeBackground)}
 </style></head><body><main aria-label="Julia cell output">${header}${result}</main>
-<script nonce="${nonce}">(${setupOutput.toString()})()</script></body></html>`;
+<script nonce="${nonce}">(${setupOutput.toString()})(${JSON.stringify(layout.view)})</script></body></html>`;
+}
+
+function lastContentLine(document, start, end) {
+    let line = end - 1;
+    while (line > start && document.lineAt(line).isEmptyOrWhitespace) line--;
+    return line;
 }
 
 function insetLine(document, output, wordWrap, wordWrapColumn) {
@@ -189,9 +237,23 @@ function createCellOutputs(vscode, context, fingerprintOf, isVisible) {
                     insets.set(cell, { inset, output, line: anchor });
                     const listener = inset.webview.onDidReceiveMessage(message => {
                         if (insets.get(cell)?.inset !== inset) return;
-                        if (message?.type === 'toggle-output' && output.textRows > previewLines) {
+                        if (message?.type === 'copy-output') {
+                            void vscode.env.clipboard.writeText(output.text).then(
+                                () => window.setStatusBarMessage('Julia result copied.', 1800),
+                                () => window.setStatusBarMessage('Could not copy the Julia result.', 3000));
+                            return;
+                        }
+                        const view = layout.view;
+                        if (message?.type === 'position' && Number.isFinite(message.top) && Number.isFinite(message.left)) {
+                            view.top = message.top;
+                            view.left = message.left;
+                            return;
+                        }
+                        const toggle = message?.type === 'toggle-output' && output.textRows > previewLines;
+                        if (toggle || (message?.type === 'wide-output' && !view.wide)) {
                             // Inset height is fixed at creation. Replace only this editor's result.
-                            output.expanded.set(editor, !layout.expanded);
+                            if (toggle) view.expanded = !view.expanded;
+                            else view.wide = true;
                             insets.delete(cell);
                             inset.dispose();
                             render(editor, false, cell);
@@ -263,6 +325,7 @@ function createCellOutputs(vscode, context, fingerprintOf, isVisible) {
         if (!useInsets) return;
         clearTimeout(layoutRefresh);
         layoutRefresh = setTimeout(() => {
+            layoutRefresh = undefined;
             for (const editor of window.visibleTextEditors) {
                 if (views.get(editor)?.size) render(editor, true);
             }
@@ -278,17 +341,21 @@ function createCellOutputs(vscode, context, fingerprintOf, isVisible) {
             const outputs = exact ?? new Map();
             if (!exact && index) {
                 for (const cell of index.cells) {
-                    if (cell.start >= earliestLine) break;
+                    if (cell.start > earliestLine) break;
                     const output = history.current.outputs.get(cell.start);
-                    if (output && cell.ownEnd <= earliestLine && cell.ownEnd === output.end &&
-                        cell.parentStart === output.parentStart && cell.explicit === output.explicit) {
+                    if (!output || cell.parentStart !== output.parentStart || cell.explicit !== output.explicit) continue;
+                    if (cell.ownEnd <= earliestLine && cell.ownEnd === output.end) {
                         outputs.set(cell.start, output);
+                    } else if (lastContentLine(document, cell.start, cell.ownEnd) === output.anchor &&
+                        document.getText(new Range(cell.start, 0, output.anchor, document.lineAt(output.anchor).text.length)) === output.source) {
+                        // Appending a heading at EOF changes the range but not the code that ran.
+                        outputs.set(cell.start, { ...output, end: cell.ownEnd });
                     }
                 }
             }
             history.current = { fingerprint, outputs };
         }
-        refresh(document);
+        if (isVisible()) refresh(document);
     }
 
     function invalidate() {
@@ -308,8 +375,11 @@ function createCellOutputs(vscode, context, fingerprintOf, isVisible) {
         const cellsByStart = new Map(cells.map(cell => [cell.start, cell]));
         const fresh = new Map();
         let publication;
+        let finishDelay;
+        let hasPlot = false;
         function publish() {
             publication = undefined;
+            hasPlot = false;
             if (document.version !== version || snapshots.get(document)?.current !== snapshot) return;
             for (const [cell, output] of fresh) outputs.set(cell, output);
             fresh.clear();
@@ -327,21 +397,27 @@ function createCellOutputs(vscode, context, fingerprintOf, isVisible) {
             show(cell, result) {
                 const output = outputText(result);
                 if (!output) return;
-                let anchor = cell.end - 1;
-                while (anchor > cell.start && document.lineAt(anchor).isEmptyOrWhitespace) anchor--;
+                const anchor = lastContentLine(document, cell.start, cell.end);
+                const source = document.getText(new Range(cell.cellStart, 0, anchor, document.lineAt(anchor).text.length));
                 const { parentStart, explicit } = cellsByStart.get(cell.cellStart);
                 const textRows = output.text ? output.text.split('\n').length : 0;
-                fresh.set(cell.cellStart, { ...output, textRows, expanded: new WeakMap(),
+                fresh.set(cell.cellStart, { ...output, textRows, source, views: new WeakMap(),
                     anchor, child: cell.child, end: cell.end, parentStart, explicit });
-                if (useInsets && window.visibleTextEditors.some(editor => editor.document === document)) {
-                    // Mount results while other cells run, allowing any new Julia views to finish opening first.
-                    publication ??= new Promise(resolve => setTimeout(resolve, 160)).then(publish);
+                if (publication || (useInsets && window.visibleTextEditors.some(editor => editor.document === document))) {
+                    // Coalesce intermediate results while a group runs or a plot pane is opening.
+                    hasPlot ||= result.rich;
+                    publication ??= new Promise(resolve => {
+                        const timer = setTimeout(resolve, 160);
+                        finishDelay = () => { clearTimeout(timer); resolve(); };
+                    }).then(publish);
                 } else {
                     publish();
                 }
             },
-            async settle() {
-                await publication;
+            settle() {
+                // Never hold the shared Julia queue for an ordinary result's batch timer.
+                if (publication && !hasPlot && !layoutRefresh) finishDelay();
+                return publication;
             }
         };
     }
@@ -350,7 +426,7 @@ function createCellOutputs(vscode, context, fingerprintOf, isVisible) {
         clearTimeout(layoutRefresh);
         views.forEach((_, editor) => disposeEditor(editor));
     } });
-    return { forRun, changed, invalidate, visible, viewport, plotLayoutChanged };
+    return { forRun, changed, hasHistory: document => snapshots.has(document), invalidate, visible, viewport, plotLayoutChanged };
 }
 
 module.exports = { createCellOutputs };

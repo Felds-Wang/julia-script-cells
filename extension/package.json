@@ -2,15 +2,23 @@
 	"name": "julia-script-cells",
 	"displayName": "Julia Script Cells",
 	"description": "Mark, fold, and run cells and child cells in Julia scripts.",
-	"version": "1.4.3",
+	"version": "1.8.0",
 	"publisher": "local",
 	"private": true,
 	"files": [
 		"extension.js",
 		"cellExecution.js",
 		"cellOutputs.js",
+		"positronPlots.js",
+		"positronVariables.js",
+		"variables.jl",
+		"dataExplorer.js",
+		"dataExplorer.jl",
+		"tableOrder.jl",
 		"cellCapture.js",
-		"cellCapture.jl"
+		"cellCapture.jl",
+		"themes/research-light.json",
+		"themes/research-dark.json"
 	],
 	"engines": {
 		"vscode": "^1.100.0"
@@ -31,6 +39,96 @@
 					"highContrast": "#BCE9FF",
 					"highContrastLight": "#00345D"
 				}
+			},
+			{
+				"id": "juliaScriptCells.headingBackground",
+				"description": "Background of parent cell headings.",
+				"defaults": {
+					"dark": "#8CA7C92E",
+					"light": "#41608224",
+					"highContrast": "#00000000",
+					"highContrastLight": "#00000000"
+				}
+			},
+			{
+				"id": "juliaScriptCells.headingBorder",
+				"description": "Top rule above parent cells.",
+				"defaults": {
+					"dark": "#8496AD",
+					"light": "#73849A",
+					"highContrast": "contrastBorder",
+					"highContrastLight": "contrastBorder"
+				}
+			},
+			{
+				"id": "juliaScriptCells.childHeadingForeground",
+				"description": "Text and numbers of child cell headings.",
+				"defaults": {
+					"dark": "juliaScriptCells.headingForeground",
+					"light": "juliaScriptCells.headingForeground",
+					"highContrast": "juliaScriptCells.headingForeground",
+					"highContrastLight": "juliaScriptCells.headingForeground"
+				}
+			},
+			{
+				"id": "juliaScriptCells.childHeadingBackground",
+				"description": "Background of child cell headings.",
+				"defaults": {
+					"dark": "#5EA2A61A",
+					"light": "#3B777B1A",
+					"highContrast": "#00000000",
+					"highContrastLight": "#00000000"
+				}
+			},
+			{
+				"id": "juliaScriptCells.childHeadingBorder",
+				"description": "Top and left rules on child cells.",
+				"defaults": {
+					"dark": "#578F91",
+					"light": "#477F82",
+					"highContrast": "contrastBorder",
+					"highContrastLight": "contrastBorder"
+				}
+			},
+			{
+				"id": "juliaScriptCells.activeBackground",
+				"description": "Highlight behind the active cell.",
+				"defaults": {
+					"dark": "#7DB7F512",
+					"light": "#2C73B70E",
+					"highContrast": "#00000000",
+					"highContrastLight": "#00000000"
+				}
+			},
+			{
+				"id": "juliaScriptCells.outputBackground",
+				"description": "Background of inline cell results.",
+				"defaults": {
+					"dark": "editorWidget.background",
+					"light": "editorWidget.background",
+					"highContrast": "editorWidget.background",
+					"highContrastLight": "editorWidget.background"
+				}
+			},
+			{
+				"id": "juliaScriptCells.outputBorder",
+				"description": "Left rule on successful cell results.",
+				"defaults": {
+					"dark": "focusBorder",
+					"light": "focusBorder",
+					"highContrast": "focusBorder",
+					"highContrastLight": "focusBorder"
+				}
+			},
+			{
+				"id": "juliaScriptCells.outputTimingForeground",
+				"description": "Elapsed time and copy action on cell results.",
+				"defaults": {
+					"dark": "descriptionForeground",
+					"light": "descriptionForeground",
+					"highContrast": "descriptionForeground",
+					"highContrastLight": "descriptionForeground"
+				}
 			}
 		],
 		"commands": [
@@ -45,6 +143,11 @@
 			{
 				"command": "juliaScriptCells.newNotebook",
 				"title": "Julia: New Research Notebook"
+			},
+			{
+				"command": "juliaScriptCells.showVariables",
+				"title": "Julia: Show Variables",
+				"icon": "$(symbol-variable)"
 			},
 			{
 				"command": "juliaScriptCells.showPlotPane",
@@ -134,6 +237,10 @@
 				{
 					"command": "juliaScriptCells.unfold",
 					"when": "juliaScriptCells.canFold"
+				},
+				{
+					"command": "juliaScriptCells.showVariables",
+					"when": "juliaScriptCells.positron && config.juliaScriptCells.usePositronVariables"
 				}
 			],
 			"editor/context": [
@@ -170,6 +277,11 @@
 			],
 			"editor/title": [
 				{
+					"command": "juliaScriptCells.showVariables",
+					"when": "juliaScriptCells.positron && config.juliaScriptCells.usePositronVariables && juliaScriptCells.canInsert",
+					"group": "navigation@1"
+				},
+				{
 					"command": "juliaScriptCells.showPlotPane",
 					"when": "juliaScriptCells.canInsert && resourceScheme == file && resourceExtname =~ /[.]jl$/i",
 					"group": "navigation"
@@ -198,22 +310,47 @@
 		"configuration": {
 			"title": "Julia Script Cells",
 			"properties": {
+				"juliaScriptCells.usePositronPlots": {
+					"type": "boolean",
+					"default": true,
+					"scope": "application",
+					"description": "Send supported Julia cell figures to the native Plots pane in Positron. Turn off to use Julia Plots. This setting has no effect in VS Code."
+				},
 				"juliaScriptCells.researchMode": {
 					"type": "boolean",
 					"default": true,
 					"scope": "application",
 					"description": "Show Julia script cells, run controls, and inline results in VS Code."
+				},
+				"juliaScriptCells.usePositronVariables": {
+					"type": "boolean",
+					"default": true,
+					"scope": "application",
+					"description": "Update Variables and open Data Explorer tables after Julia cells and Console commands in Positron. This setting has no effect in VS Code."
 				}
 			}
-		}
+		},
+		"themes": [
+			{
+				"label": "Julia Research Light",
+				"uiTheme": "vs",
+				"path": "./themes/research-light.json"
+			},
+			{
+				"label": "Julia Research Dark",
+				"uiTheme": "vs-dark",
+				"path": "./themes/research-dark.json"
+			}
+		]
 	},
 	"enabledApiProposals": [
 		"editorInsets"
 	],
 	"dependencies": {
+		"@lezer/common": "1.5.7",
 		"@plutojl/lezer-julia": "1.2.0"
 	},
 	"scripts": {
-		"test": "node verify.cjs && node probe.cjs"
+		"test": "node verify.cjs && node probe.cjs && node verifyPlots.cjs && node verifyVariables.cjs && node verifyDataExplorer.cjs && node verifyThemes.cjs"
 	}
 }

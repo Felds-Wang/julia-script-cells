@@ -36,9 +36,9 @@ if (!$code -or !$node) {
     throw 'Install VS Code and Node.js, then open a new PowerShell with code.cmd and node.exe in PATH.'
 }
 
-$version = '1.4.3'
+$version = '1.8.0'
 $vsix = Join-Path $PSScriptRoot "julia-script-cells-$version.vsix"
-$expectedHash = 'be0946f148af35b2065309c46b7ab75a7d9a2d600d1f77008ee900385f1e9c74'
+$expectedHash = '4a231354605805784de6a5e9270c2e9ad1404442dd46779794674ee91ad94e17'
 if ((Get-FileHash -LiteralPath $vsix -Algorithm SHA256).Hash -ne $expectedHash) {
     throw 'VSIX checksum mismatch.'
 }
